@@ -283,6 +283,8 @@ export class Vault {
       workdays: this.#setting('workdays'),
       manualDailyHours: this.#setting('manualDailyHours'),
       dailyMinutes: this.#setting('dailyMinutes'),
+      christmasEve: this.#setting('christmasEve'),
+      newYearsEve: this.#setting('newYearsEve'),
       halfHolidays: this.#setting('halfHolidays'),
     };
     // Frühere Einstellungen gelten für alle Tage bis einschließlich `until`.
@@ -296,11 +298,15 @@ export class Vault {
       // Zeiträume von vor dem manuellen Modus kennen ihn nicht: dort aus.
       if (p) {
         values = { ...values, manualDailyHours: false, ...p.values };
+        // Zeiträume früherer Versionen: dort gilt ihr `halfHolidays`.
+        if ('halfHolidays' in p.values && !('christmasEve' in p.values)) {
+          delete values.christmasEve;
+          delete values.newYearsEve;
+        }
       }
     }
     const dailyHours = typeof values.dailyHours === 'number' ? values.dailyHours : 8;
     const workdays = Array.isArray(values.workdays) ? values.workdays : [1, 2, 3, 4, 5];
-    const halfHolidays = typeof values.halfHolidays === 'boolean' ? values.halfHolidays : true;
     // 1 = Montag … 7 = Sonntag.
     const weekday = ((day.getDay() + 6) % 7) + 1;
     if (!workdays.includes(weekday)) return 0;
@@ -310,9 +316,13 @@ export class Vault {
         ? (values.dailyMinutes as Record<string, unknown>)[String(weekday)]
         : undefined;
     const minutes = typeof manual === 'number' ? Math.round(manual) : Math.round(dailyHours * 60);
-    // Heiligabend und Silvester sind halbe Arbeitstage.
-    const half = halfHolidays && day.getMonth() === 11 && (day.getDate() === 24 || day.getDate() === 31);
-    return (half ? Math.floor(minutes / 2) : minutes) * 60_000;
+    // Heiligabend und Silvester: kein, halber oder ganzer Feiertag.
+    const dayOff = day.getMonth() !== 11 ? 'none'
+      : day.getDate() === 24 ? christmasDayOff(values.christmasEve, values.halfHolidays)
+      : day.getDate() === 31 ? christmasDayOff(values.newYearsEve, values.halfHolidays)
+      : 'none';
+    if (dayOff === 'full') return 0;
+    return (dayOff === 'half' ? Math.floor(minutes / 2) : minutes) * 60_000;
   }
 
   /** Arbeitszeit von heute (nur der Anteil des Tages, bis `now`). */
@@ -366,4 +376,13 @@ export class Vault {
       });
     }
   }
+}
+
+/**
+ * Einstellung für Heiligabend bzw. Silvester. Frühere App-Versionen kannten
+ * nur `halfHolidays` für beide Tage (`true` = halb, `false` = ganz frei).
+ */
+function christmasDayOff(value: unknown, legacy: unknown): 'none' | 'half' | 'full' {
+  if (value === 'none' || value === 'half' || value === 'full') return value;
+  return legacy === false ? 'full' : 'half';
 }

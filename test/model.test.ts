@@ -142,3 +142,18 @@ test('Pause auf veraltetem Stand überschreibt kein früheres Ende', () => {
   assert.equal(v.sessions()[0]!.end, late);
   assert.deepEqual(v.pending(), ['s:a']);
 });
+
+test('Soll: Heiligabend und Silvester einzeln kein, halber oder ganzer Feiertag', () => {
+  const v = new Vault();
+  v.applyRemote('c:christmasEve', 1, '"none"');
+  v.applyRemote('c:newYearsEve', 1, '"full"');
+  assert.equal(v.targetMs(new Date(2026, 11, 24)), 8 * 3_600_000);
+  assert.equal(v.targetMs(new Date(2026, 11, 31)), 0);
+  // Alte Einstellung für beide Tage, auch in früheren Zeiträumen.
+  const old = new Vault();
+  old.applyRemote('c:halfHolidays', 1, 'false');
+  assert.equal(old.targetMs(new Date(2026, 11, 24)), 0);
+  v.applyRemote('c:periods', 1, '[{"until":"2025-12-31","values":{"halfHolidays":true}}]');
+  assert.equal(v.targetMs(new Date(2025, 11, 31)), 4 * 3_600_000);
+  assert.equal(v.targetMs(new Date(2026, 11, 31)), 0);
+});
