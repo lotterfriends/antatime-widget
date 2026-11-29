@@ -86,6 +86,18 @@ test('Soll: Arbeitstage, halbe Feiertage und frühere Zeiträume', () => {
   assert.equal(v.targetMs(new Date(2026, 9, 30)), 8 * 3_600_000); // Freitag im alten Zeitraum
 });
 
+test('Soll: manuell je Wochentag festgelegte Tagesstunden', () => {
+  const v = new Vault();
+  v.applyRemote('c:dailyMinutes', 1, '{"1":540,"5":360}');
+  assert.equal(v.targetMs(new Date(2026, 10, 23)), 8 * 3_600_000); // Modus aus
+  v.applyRemote('c:manualDailyHours', 1, 'true');
+  v.applyRemote('c:periods', 1, '[{"until":"2026-10-31","values":{"dailyHours":8.0,"workdays":[1,2,3,4,5]}}]');
+  assert.equal(v.targetMs(new Date(2026, 10, 23)), 9 * 3_600_000); // Montag
+  assert.equal(v.targetMs(new Date(2026, 10, 25)), 8 * 3_600_000); // Mittwoch, nicht festgelegt
+  assert.equal(v.targetMs(new Date(2026, 10, 27)), 6 * 3_600_000); // Freitag
+  assert.equal(v.targetMs(new Date(2026, 9, 26)), 8 * 3_600_000); // Montag im alten Zeitraum
+});
+
 test('Last-Writer-Wins: ältere Stände vom Server verlieren', () => {
   const v = new Vault();
   v.toggle(at(8));

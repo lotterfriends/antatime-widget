@@ -281,6 +281,8 @@ export class Vault {
     let values: Record<string, unknown> = {
       dailyHours: this.#setting('dailyHours'),
       workdays: this.#setting('workdays'),
+      manualDailyHours: this.#setting('manualDailyHours'),
+      dailyMinutes: this.#setting('dailyMinutes'),
       halfHolidays: this.#setting('halfHolidays'),
     };
     // Frühere Einstellungen gelten für alle Tage bis einschließlich `until`.
@@ -291,14 +293,23 @@ export class Vault {
         .filter((x) => x && typeof x.until === 'string' && x.values && typeof x.values === 'object')
         .sort((a, b) => (a.until < b.until ? -1 : 1))
         .find((x) => key <= x.until);
-      if (p) values = { ...values, ...p.values };
+      // Zeiträume von vor dem manuellen Modus kennen ihn nicht: dort aus.
+      if (p) {
+        values = { ...values, manualDailyHours: false, ...p.values };
+      }
     }
     const dailyHours = typeof values.dailyHours === 'number' ? values.dailyHours : 8;
     const workdays = Array.isArray(values.workdays) ? values.workdays : [1, 2, 3, 4, 5];
     const halfHolidays = typeof values.halfHolidays === 'boolean' ? values.halfHolidays : true;
     // 1 = Montag … 7 = Sonntag.
-    if (!workdays.includes(((day.getDay() + 6) % 7) + 1)) return 0;
-    const minutes = Math.round(dailyHours * 60);
+    const weekday = ((day.getDay() + 6) % 7) + 1;
+    if (!workdays.includes(weekday)) return 0;
+    // Im manuellen Modus gilt die je Wochentag festgelegte Zeit.
+    const manual =
+      values.manualDailyHours === true && values.dailyMinutes && typeof values.dailyMinutes === 'object'
+        ? (values.dailyMinutes as Record<string, unknown>)[String(weekday)]
+        : undefined;
+    const minutes = typeof manual === 'number' ? Math.round(manual) : Math.round(dailyHours * 60);
     // Heiligabend und Silvester sind halbe Arbeitstage.
     const half = halfHolidays && day.getMonth() === 11 && (day.getDate() === 24 || day.getDate() === 31);
     return (half ? Math.floor(minutes / 2) : minutes) * 60_000;
