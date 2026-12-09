@@ -157,3 +157,86 @@ test('Soll: Heiligabend und Silvester einzeln kein, halber oder ganzer Feiertag'
   assert.equal(v.targetMs(new Date(2025, 11, 31)), 4 * 3_600_000);
   assert.equal(v.targetMs(new Date(2026, 11, 31)), 0);
 });
+
+test('Start nach einer Pause bucht auf das letzte Projekt von heute', () => {
+  const setup = (settings: Record<string, unknown>, project = 'p1'): Vault => {
+    const v = new Vault();
+    for (const [k, value] of Object.entries(settings)) v.applyRemote(`c:${k}`, 1, JSON.stringify(value));
+    v.applyRemote('p:p1', 1, JSON.stringify({ id: 'p1', name: 'Kunde A' }));
+    // Gestern zählt nicht; heute zuletzt auf `project`.
+    v.applyRemote('p:alt', 1, JSON.stringify({ id: 'alt', name: 'Alt' }));
+    const day = 24 * 3_600_000;
+    v.applyRemote('s:g', 1, JSON.stringify({
+      id: 'g', startUtc: new Date(at(8) - day).toISOString(), endUtc: new Date(at(9) - day).toISOString(), projectId: 'alt',
+    }));
+    v.applyRemote('s:a', 1, JSON.stringify({
+      id: 'a', startUtc: new Date(at(8)).toISOString(), endUtc: new Date(at(9)).toISOString(),
+    }));
+    v.applyRemote('s:b', 1, JSON.stringify({
+      id: 'b', startUtc: new Date(at(9, 30)).toISOString(), endUtc: new Date(at(10)).toISOString(), projectId: project,
+    }));
+    return v;
+  };
+  const started = (v: Vault, now = at(11)): Record<string, unknown> => {
+    v.toggle(now);
+    const [name] = v.pending();
+    return JSON.parse(v.records.get(name!)!.content!);
+  };
+
+  const j = started(setup({ projectBooking: true }));
+  assert.equal(j.projectId, 'p1');
+  assert.deepEqual(Object.keys(j), ['id', 'start', 'startUtc', 'projectId']);
+  // Pause behält das Projekt.
+  const v = setup({ projectBooking: true });
+  v.toggle(at(11));
+  v.toggle(at(12));
+  assert.equal(v.sessions().at(-1)!.json.projectId, 'p1');
+  assert.equal(JSON.parse(v.records.get(`s:${v.sessions().at(-1)!.id}`)!.content!).projectId, 'p1');
+
+  // Ausgeschaltet, ohne Projekte, am nächsten Tag oder gelöschtes Projekt: Standardprojekt.
+  assert.equal('projectId' in started(setup({ projectBooking: true, resumeLastProject: false })), false);
+  assert.equal('projectId' in started(setup({})), false);
+  assert.equal('projectId' in started(setup({ projectBooking: true }), at(11) + 24 * 3_600_000), false);
+  assert.equal('projectId' in started(setup({ projectBooking: true }, 'weg')), false);
+  const deleted = setup({ projectBooking: true });
+  deleted.applyRemote('p:p1', 2, null);
+  assert.equal('projectId' in started(deleted), false);
+});
+
+test('Start ohne Pause davor bucht auf das Standardprojekt des Wochentags', () => {
+  const setup = (settings: Record<string, unknown>): Vault => {
+    const v = new Vault();
+    for (const [k, value] of Object.entries(settings)) v.applyRemote(`c:${k}`, 1, JSON.stringify(value));
+    v.applyRemote('p:p1', 1, JSON.stringify({ id: 'p1', name: 'Kunde A' }));
+    v.applyRemote('p:p2', 1, JSON.stringify({ id: 'p2', name: 'Angebot' }));
+    return v;
+  };
+  const project = (v: Vault): unknown => v.sessions().at(-1)!.json.projectId;
+  // `at` ist ein Mittwoch (3).
+  const wednesday = { projectBooking: true, weekdayProjects: { '3': 'p1', '4': 'p2' } };
+
+  let v = setup(wednesday);
+  v.toggle(at(8));
+  assert.equal(project(v), 'p1');
+  // Nach einer Pause: weiter im letzten Projekt – hier ausdrücklich keins.
+  v = setup(wednesday);
+  session(v, 'a', at(8), at(9));
+  v.toggle(at(10));
+  assert.equal(project(v), undefined);
+  // … außer das ist ausgeschaltet.
+  v = setup({ ...wednesday, resumeLastProject: false });
+  session(v, 'a', at(8), at(9));
+  v.toggle(at(10));
+  assert.equal(project(v), 'p1');
+
+  // Anderer Wochentag, gelöschtes Projekt, ohne Projekte: Standardprojekt.
+  v = setup(wednesday);
+  v.toggle(at(8) + 2 * 24 * 3_600_000);
+  assert.equal(project(v), undefined);
+  v = setup({ projectBooking: true, weekdayProjects: { '3': 'weg' } });
+  v.toggle(at(8));
+  assert.equal(project(v), undefined);
+  v = setup({ weekdayProjects: { '3': 'p1' } });
+  v.toggle(at(8));
+  assert.equal(project(v), undefined);
+});

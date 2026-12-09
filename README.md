@@ -115,7 +115,7 @@ Nur auf `127.0.0.1`, Port `47821` (`ANTATIME_WIDGET_PORT` ändert ihn – die Wi
 
 Anfragen von Webseiten im Browser werden abgewiesen. Andere Benutzerkonten desselben Rechners können die Schnittstelle erreichen.
 
-Start/Pause verhalten sich wie in der App: Eine Unterbrechung unter einer Minute setzt die letzte Arbeitszeit fort; ohne Verbindung werden Änderungen vorgemerkt und später übertragen. Arbeitszeiten bearbeiten, Abwesenheiten und das Stundenkonto bleiben Sache der App.
+Start/Pause verhalten sich wie in der App: Eine Unterbrechung unter einer Minute setzt die letzte Arbeitszeit fort; wird in der App auf Projekte gebucht, geht es nach einer Pause im letzten Projekt des Tages weiter (abschaltbar in der App, sonst Standardprojekt bzw. das in der App für den Wochentag festgelegte Projekt – auch nach „Feierabend“ auf einem anderen Gerät, denn das erfährt das Widget nicht); ohne Verbindung werden Änderungen vorgemerkt und später übertragen. Arbeitszeiten bearbeiten, Abwesenheiten und das Stundenkonto bleiben Sache der App.
 
 ## Entwicklung
 

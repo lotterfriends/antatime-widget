@@ -5,6 +5,7 @@
  *
  *  * `s:<id>`   eine Arbeitszeit
  *  * `a:<id>`   eine Abwesenheit (wird nur durchgereicht)
+ *  * `p:<id>`   ein Projekt (nur, ob es das Projekt noch gibt)
  *  * `c:<feld>` eine Einstellung
  *
  * Inhalte bleiben als JSON-Text gespeichert, so wie sie vom Server kamen. Das
@@ -262,8 +263,50 @@ export class Vault {
       }
     }
     const id = newId(now);
-    this.#setSession({ id, start: now, end: null, json: { id } }, now, null, now);
+    const projectId = this.#autoProjectId(now);
+    const json = projectId === null ? { id } : { id, projectId };
+    this.#setSession({ id, start: now, end: null, json }, now, null, now);
     return true;
+  }
+
+  /**
+   * Projekt für einen neuen Abschnitt, wie `AppData.autoProjectId` in der
+   * App – falls auf Projekte gebucht wird:
+   *
+   *  * nach einer Pause das der zuletzt beendeten Arbeitszeit von heute,
+   *    außer das Weiterarbeiten im letzten Projekt ist ausgeschaltet,
+   *  * sonst das Standardprojekt des Wochentags (`weekdayProjects`).
+   *
+   * `null` = Standardprojekt, auch wenn es das Projekt nicht mehr gibt.
+   *
+   * Anders als die App weiß das Widget nicht, ob heute schon „Feierabend“
+   * gewählt wurde (das merkt sich jedes Gerät für sich): Ein Start danach
+   * geht hier ebenfalls im letzten Projekt weiter.
+   */
+  #autoProjectId(now: number): string | null {
+    if (this.#setting('projectBooking') !== true) return null;
+    const d = new Date(now);
+    if (this.#setting('resumeLastProject') !== false) {
+      const from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const to = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      let last: Session | null = null;
+      for (const s of this.sessions()) {
+        if (s.end === null || s.end < from || s.end >= to) continue;
+        if (!last || s.end > last.end!) last = s;
+      }
+      if (last) return this.#existingProject(last.json.projectId);
+    }
+    const weekdays = this.#setting('weekdayProjects');
+    if (!weekdays || typeof weekdays !== 'object') return null;
+    // 1 = Montag … 7 = Sonntag.
+    const weekday = ((d.getDay() + 6) % 7) + 1;
+    return this.#existingProject((weekdays as Record<string, unknown>)[String(weekday)]);
+  }
+
+  /** `id`, falls es das Projekt (noch) gibt. */
+  #existingProject(id: unknown): string | null {
+    if (typeof id !== 'string' || id === '') return null;
+    return this.records.get(`p:${id}`)?.content != null ? id : null;
   }
 
   #setting(field: string): unknown {
