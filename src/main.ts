@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { configFile, loadConfig, port, saveConfig } from './config.ts';
 import { decodeServerKey, normalizeCode } from './crypto.ts';
-import { Daemon, type View } from './daemon.ts';
+import { Daemon, findProject, type View } from './daemon.ts';
+import { projectPath } from './render.ts';
 import { wsUrl } from './sync.ts';
 import { update } from './update.ts';
 
@@ -13,6 +14,10 @@ const HELP = `AnTaTime-Widget – Zeiterfassung in der Kontrollleiste
   antatime-widget daemon     Dienst starten (macht sonst systemd/launchd)
   antatime-widget status     aktuellen Stand anzeigen
   antatime-widget start      Zeiterfassung starten
+  antatime-widget start <Projekt>
+                             im Projekt mit diesem Namen starten bzw. ohne Pause
+                             dorthin wechseln (wenn in der App auf Projekte
+                             gebucht wird; „status“ nennt die Projekte)
   antatime-widget pause      Zeiterfassung pausieren
   antatime-widget toggle     Start/Pause umschalten
   antatime-widget setup      Server, Sync-Code und ggf. Server-Schlüssel von Hand eintragen
@@ -43,7 +48,16 @@ function call(method: 'GET' | 'POST', path: string): Promise<View> {
 }
 
 function print(v: View): void {
-  console.log([`${v.status} – ${v.text}`, v.current, v.today, ...(v.hint ? [v.hint] : [])].join('\n'));
+  const projects = v.projects.filter((p) => !p.header).map((p) => (p.running ? `${p.name} (läuft)` : p.name));
+  console.log(
+    [
+      `${v.status} – ${v.text}`,
+      v.current,
+      v.today,
+      ...(v.hint ? [v.hint] : []),
+      ...(projects.length > 0 ? [`Projekte: ${projects.join(', ')}`] : []),
+    ].join('\n'),
+  );
 }
 
 async function setup(): Promise<void> {
@@ -93,7 +107,13 @@ async function main(): Promise<void> {
     }
     case 'status':
       return print(await call('GET', '/state'));
-    case 'start':
+    case 'start': {
+      // Mit Projektnamen (auch aus mehreren Wörtern): dort starten.
+      const name = process.argv.slice(3).join(' ').trim();
+      if (name === '') return print(await call('POST', '/start'));
+      const state = await call('GET', '/state');
+      return print(await call('POST', projectPath(findProject(state.projects, name))));
+    }
     case 'pause':
     case 'toggle':
       return print(await call('POST', `/${cmd}`));

@@ -11,7 +11,7 @@
 
 Alle Widgets zeigen nur an, was ein gemeinsamer kleiner **Dienst** liefert. Er verbindet sich wie ein weiteres Gerät mit dem [Sync-Server](https://github.com/lotterfriends/antatime-server) – Ende-zu-Ende-verschlüsselt, mit demselben Sync-Code wie die App. Start/Pause aus der Leiste erscheinen damit sofort in der App und auf dem Handy, und umgekehrt. Die App selbst muss nicht laufen.
 
-Wird in der App auf **Projekte** gebucht, zeigen die Widgets für KDE Plasma und GNOME zusätzlich die Projekte – siehe [Projekte](#projekte).
+Wird in der App auf **Projekte** gebucht, zeigen die Widgets zusätzlich die Projekte zum Starten und Wechseln – siehe [Projekte](#projekte).
 
 ## Voraussetzungen
 
@@ -51,24 +51,31 @@ Verlangt der Server eine Anmeldung, braucht auch der Dienst den **Server-Schlüs
 ```bash
 antatime-widget status    # Stand anzeigen
 antatime-widget start     # starten (ändert nichts, wenn schon gestartet)
+antatime-widget start Webshop   # im Projekt „Webshop“ starten bzw. ohne Pause dorthin wechseln
 antatime-widget pause
 antatime-widget toggle
 ```
 
-Damit lässt sich die Zeiterfassung auch auf ein Tastenkürzel legen.
+Damit lässt sich die Zeiterfassung auch auf ein Tastenkürzel legen – mit Projektnamen auch je Projekt eines. Der Name zählt ohne Groß-/Kleinschreibung und darf aus mehreren Wörtern bestehen; das Standardprojekt heißt, wie es in der App heißt (sonst „Allgemein“). `status` nennt die Projekte, die zur Wahl stehen.
 
 ## Projekte
 
-Ist in der App *Auf Projekte buchen* eingeschaltet und gibt es Projekte, listet das Widget sie unter Start/Pause auf (KDE Plasma und GNOME):
+Ist in der App *Auf Projekte buchen* eingeschaltet und gibt es Projekte, listet das Widget sie unter Start/Pause auf (KDE Plasma, GNOME und macOS):
 
 - zuerst das Standardprojekt, dann die Projekte in der Reihenfolge der App; mit **Projektgruppen** erst die Projekte ohne Gruppe, dann je Gruppe eine Überschrift mit ihren Projekten (Gruppen ohne aktive Projekte entfallen),
 - **archivierte** Projekte fehlen – außer dem gerade laufenden, damit es sich pausieren lässt,
 - mit **Projektfarben** trägt jede Zeile den Farbpunkt aus der App (in Gruppen die Gruppenfarbe in der Schattierung des Projekts, das Standardprojekt das Türkis der App), passend zu hellem oder dunklem Farbschema,
 - das laufende Projekt ist mit „läuft“ und dem Pause-Symbol markiert, nicht nur über die Farbe.
 
-Jede Zeile hat einen Knopf (in GNOME ist die Zeile selbst der Menüeintrag): Läuft nichts, **startet** er die Zeiterfassung in diesem Projekt; läuft ein anderes, **wechselt** er ohne Pause dorthin; am laufenden Projekt **pausiert** er. Wie in der App wird ein Abschnitt, der erst seit weniger als einer Minute läuft, beim Wechsel umgebucht statt geteilt, und nach weniger als einer Minute Pause läuft der letzte Abschnitt weiter, wenn er im selben Projekt lief.
+Jede Zeile hat einen Knopf (in GNOME und macOS ist die Zeile selbst der Menüeintrag): Läuft nichts, **startet** er die Zeiterfassung in diesem Projekt; läuft ein anderes, **wechselt** er ohne Pause dorthin; am laufenden Projekt **pausiert** er. Wie in der App wird ein Abschnitt, der erst seit weniger als einer Minute läuft, beim Wechsel umgebucht statt geteilt, und nach weniger als einer Minute Pause läuft der letzte Abschnitt weiter, wenn er im selben Projekt lief.
 
-Der allgemeine Start-Knopf (auch Mittelklick, `antatime-widget start`) wählt das Projekt weiterhin selbst, siehe [Lokale Schnittstelle](#lokale-schnittstelle). Projekte anlegen, ordnen, färben, gruppieren und archivieren bleibt Sache der App. Das macOS-Plugin und die Ausgaben für andere Leisten zeigen die Projekte nicht; über die Schnittstelle lassen sie sich dort trotzdem starten.
+Der allgemeine Start-Knopf (auch Mittelklick, `antatime-widget start` ohne Namen) wählt das Projekt weiterhin selbst, siehe [Lokale Schnittstelle](#lokale-schnittstelle). Projekte anlegen, ordnen, färben, gruppieren und archivieren bleibt Sache der App.
+
+Je nach Oberfläche:
+
+- **macOS:** Der Farbpunkt und der Haken am laufenden Projekt sind Funktionen von SwiftBar; xbar zeigt die Projekte ohne beides, das laufende ist dort an „– läuft“ zu erkennen.
+- **Waybar, Xfce:** Diese Leisten kennen nur einen Text mit einer Klick-Aktion. Die Projekte stehen dort im Tooltip (das laufende mit „▶ … – läuft“), ohne Knöpfe und Farben.
+- **Befehlszeile, Tastenkürzel:** `antatime-widget start <Projekt>` startet im Projekt mit diesem Namen bzw. wechselt dorthin, siehe [Befehle](#befehle).
 
 ## Aktualisieren
 
@@ -90,6 +97,8 @@ curl -s 'http://127.0.0.1:47821/state?format=text'      # ▶ 6:12
 curl -s 'http://127.0.0.1:47821/state?format=waybar'    # JSON für Waybar
 curl -s 'http://127.0.0.1:47821/state?format=genmon'    # Xfce „Generic Monitor“
 ```
+
+Mit Projekten steht deren Liste im Tooltip von `waybar` und `genmon`. `format=swiftbar` (macOS) nimmt zusätzlich `&dark=1` für die Projektfarben des dunklen Farbschemas.
 
 Waybar:
 
@@ -127,7 +136,7 @@ Nur auf `127.0.0.1`, Port `47821` (`ANTATIME_WIDGET_PORT` ändert ihn – die Wi
 | `GET /state` | Stand als JSON: `text` (Arbeitszeit heute), `status`, `current`, `today`, `hint`, `running`, `connected`, `configured`, `rev`, `projects` |
 | `GET /state?rev=N` | antwortet erst, wenn sich die Anzeige gegenüber `rev` ändert (spätestens nach 25 s) – so reagieren die Widgets sofort, ohne ständig abzufragen |
 | `POST /start`, `/pause`, `/toggle` | Zeiterfassung steuern |
-| `POST /project?id=ID` | im Projekt `ID` starten bzw. ohne Pause dorthin wechseln; ohne `id` das Standardprojekt. Ändert nichts, wenn das Projekt schon läuft; ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt, ebenso jedes, solange in der App nicht auf Projekte gebucht wird |
+| `POST /project/ID`, `/project?id=ID` | im Projekt `ID` starten bzw. ohne Pause dorthin wechseln; ohne `id` das Standardprojekt. Ändert nichts, wenn das Projekt schon läuft; ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt, ebenso jedes, solange in der App nicht auf Projekte gebucht wird |
 | `POST /reload` | Zugangsdaten neu einlesen |
 
 `projects` ist die Projektliste, fertig für die Anzeige (leer, wenn nicht auf Projekte gebucht wird oder es keine gibt): je Zeile `id` (`null` = Standardprojekt), `name`, `running`, `color` (`{"light": "#…", "dark": "#…"}` oder `null` ohne Projektfarben) und `header` – `true` für die Überschrift einer Gruppe, die keine Projektzeile ist.
@@ -145,4 +154,4 @@ npm test
 npm run typecheck
 ```
 
-Getestet unter KDE Plasma 6 (Linux). Die GNOME-Erweiterung (auch ihre Projektliste) und das macOS-Plugin sind bislang ungetestet.
+Getestet unter KDE Plasma 6 (Linux). Die GNOME-Erweiterung und das macOS-Plugin (jeweils auch ihre Projektliste) sind bislang ungetestet.

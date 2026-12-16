@@ -63,6 +63,26 @@ export function projectView(r: ProjectRow): ProjectView {
   };
 }
 
+/**
+ * Sucht in der Projektliste das Projekt mit dem Namen `query` (ohne
+ * Groß-/Kleinschreibung, auch das Standardprojekt) oder mit dieser ID –
+ * für `antatime-widget start <Projekt>`. Wirft mit einer Meldung, wenn es
+ * keines oder mehrere gibt.
+ */
+export function findProject(projects: readonly ProjectView[], query: string): ProjectView {
+  const rows = projects.filter((p) => !p.header);
+  if (rows.length === 0) {
+    throw new Error('Es stehen keine Projekte zur Wahl (in der App „Auf Projekte buchen“ einschalten und Projekte anlegen).');
+  }
+  const q = query.trim().toLowerCase();
+  const byName = rows.filter((p) => p.name.trim().toLowerCase() === q);
+  const found = byName.length > 0 ? byName : rows.filter((p) => p.id === query.trim());
+  const list = rows.map((p) => p.name).join(', ');
+  if (found.length === 0) throw new Error(`Kein Projekt „${query.trim()}“. Zur Wahl stehen: ${list}`);
+  if (found.length > 1) throw new Error(`Mehrere Projekte heißen „${query.trim()}“ – in der App eindeutig benennen.`);
+  return found[0]!;
+}
+
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /** „H:MM“ wie in der App (Minuten abgeschnitten). */
@@ -273,7 +293,9 @@ export class Daemon {
    *   GET  /state[?rev=N][&format=json|text|swiftbar|waybar|genmon]
    *   POST /start | /pause | /toggle | /reload
    *   POST /project[?id=ID]   im Projekt starten bzw. dorthin wechseln
-   *                           (ohne `id` = Standardprojekt)
+   *   POST /project/ID        (ohne ID = Standardprojekt)
+   *
+   * `&dark=1` wählt für `format=swiftbar` die Farben des dunklen Farbschemas.
    */
   listen(p = port()): Promise<void> {
     const allowedHosts = new Set([`127.0.0.1:${p}`, `localhost:${p}`]);
@@ -311,8 +333,16 @@ export class Daemon {
     } else if (req.method === 'POST' && ['/start', '/pause', '/toggle'].includes(url.pathname)) {
       this.toggle(url.pathname === '/toggle' ? undefined : url.pathname === '/start');
       view = this.view();
-    } else if (req.method === 'POST' && url.pathname === '/project') {
-      this.startProject(url.searchParams.get('id') || null);
+    } else if (req.method === 'POST' && (url.pathname === '/project' || url.pathname.startsWith('/project/'))) {
+      // Die ID auch als Pfad: SwiftBar-Parameter vertragen kein „?id=“.
+      let id: string | null;
+      try {
+        id = decodeURIComponent(url.pathname.slice('/project/'.length)) || url.searchParams.get('id') || null;
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      this.startProject(id);
       view = this.view();
     } else if (req.method === 'POST' && url.pathname === '/reload') {
       this.reload();
@@ -321,7 +351,7 @@ export class Daemon {
       res.writeHead(404).end();
       return;
     }
-    const body = render(view, format, p);
+    const body = render(view, format, p, url.searchParams.get('dark') === '1');
     res.writeHead(200, {
       'content-type': format === 'json' || format === 'waybar' ? 'application/json' : 'text/plain; charset=utf-8',
       'cache-control': 'no-store',

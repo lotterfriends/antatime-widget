@@ -59,6 +59,14 @@ out.origin = await call('POST', '/project?id=a', { origin: 'http://example.org' 
 const waiting = call('GET', `/state?rev=${daemon.view().rev}`);
 setTimeout(() => daemon.startProject('a'), 50);
 out.longPoll = await waiting;
+// Die ID auch als Pfad (für SwiftBar); die Uhr steht, also wird umgebucht.
+out.path = await call('POST', '/project/b');
+out.pathStandard = await call('POST', '/project/');
+out.badPath = await call('POST', '/project/%E0%A4%A');
+out.otherPath = await call('POST', '/projects');
+const swiftbar = async (query: string) => (await fetch(`http://127.0.0.1:${port}/state?format=swiftbar${query}`)).text();
+out.swiftbarLight = (await swiftbar('')).includes('sfcolor=#00796B');
+out.swiftbarDark = (await swiftbar('&dark=1')).includes('sfcolor=#80CBC4');
 console.log(JSON.stringify(out));
 daemon.stop();
 process.exit(0);

@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ACCENT_COLOR, fallbackProjectColor, paletteColor } from '../src/colors.ts';
-import { projectView } from '../src/daemon.ts';
+import { findProject, projectView, type ProjectView, type View } from '../src/daemon.ts';
 import { Vault } from '../src/model.ts';
+import { projectLines, render } from '../src/render.ts';
 
 const at = (h: number, m = 0, s = 0) => new Date(2026, 10, 25, h, m, s).getTime(); // Mittwoch
 
@@ -362,8 +363,69 @@ test('Dienst: POST /project startet und wechselt, die Anzeige ändert sich nur b
       get: 'HTTP 404',
       origin: 'HTTP 403',
       longPoll: 'läuft: Allgemein, Angebot, Webshop*',
+      path: 'läuft: Allgemein, Angebot*, Webshop',
+      pathStandard: 'läuft: Allgemein*, Angebot, Webshop',
+      badPath: 'HTTP 400',
+      otherPath: 'HTTP 404',
+      swiftbarLight: true,
+      swiftbarDark: true,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const LIST: ProjectView[] = [
+  { id: null, name: 'Allgemein', header: false, running: false, color: { light: '#00796B', dark: '#80CBC4' } },
+  { id: 'b', name: 'Angebot <neu> & Co', header: false, running: false, color: null },
+  { id: null, name: 'Kunde A', header: true, running: false, color: null },
+  { id: 'd/1', name: 'Doku | intern', header: false, running: true, color: { light: '#4284CA', dark: '#5999E0' } },
+];
+const VIEW: View = {
+  rev: 1, configured: true, connected: true, running: true, text: '0:42', status: 'Arbeitszeit läuft',
+  current: 'Derzeit: 0:42 (seit 9:00)', today: 'Heute: 0:42 von 8:00', hint: null, projects: LIST,
+};
+
+test('SwiftBar: Projekte als Menüeinträge mit Start, Wechsel und Pause', () => {
+  const curl = (path: string) =>
+    `bash=/usr/bin/curl param1=-fsS param2=-o param3=/dev/null param4=-X param5=POST param6=http://127.0.0.1:1234${path} terminal=false refresh=true`;
+  const menu = (dark: boolean) => render(VIEW, 'swiftbar', 1234, dark).split('\n').slice(7);
+  assert.deepEqual(menu(false), [
+    '---',
+    `Allgemein | ${curl('/project')} sfimage=circle.fill sfcolor=#00796B`,
+    `Angebot <neu> & Co | ${curl('/project/b')}`,
+    'Kunde A',
+    // „|“ im Namen ersetzt, die ID im Pfad maskiert, am laufenden Projekt Pause.
+    `Doku ¦ intern – läuft | ${curl('/pause')} sfimage=circle.fill sfcolor=#4284CA checked=true`,
+    '',
+  ]);
+  assert.match(menu(true)[1]!, /sfcolor=#80CBC4$/);
+  assert.equal(render({ ...VIEW, projects: [{ ...LIST[3]!, running: false }] }, 'swiftbar', 1234).includes('/project/d%2F1 '), true);
+  // Ohne Projekte wie bisher.
+  assert.equal(render({ ...VIEW, projects: [] }, 'swiftbar', 1234).split('\n').length, 8);
+});
+
+test('Waybar und Xfce: Projekte im Tooltip, maskiert', () => {
+  assert.deepEqual(projectLines([]), []);
+  assert.deepEqual(projectLines(LIST), [
+    '', 'Projekte:', '• Allgemein', '• Angebot <neu> & Co', 'Kunde A:', '▶ Doku | intern – läuft',
+  ]);
+  const waybar = JSON.parse(render(VIEW, 'waybar', 1234)) as { tooltip: string };
+  assert.equal(
+    waybar.tooltip,
+    'Arbeitszeit läuft\nDerzeit: 0:42 (seit 9:00)\nHeute: 0:42 von 8:00\n\nProjekte:\n• Allgemein\n' +
+      '• Angebot &lt;neu&gt; &amp; Co\nKunde A:\n▶ Doku | intern – läuft',
+  );
+  assert.match(render(VIEW, 'genmon', 1234), /Heute: 0:42 von 8:00\n\nProjekte:\n• Allgemein\n• Angebot &lt;neu&gt; &amp; Co\n/);
+  assert.equal((JSON.parse(render({ ...VIEW, projects: [] }, 'waybar', 1234)) as { tooltip: string }).tooltip.includes('Projekte'), false);
+});
+
+test('Befehlszeile: Projekt nach Name oder ID finden', () => {
+  assert.equal(findProject(LIST, 'allgemein').id, null);
+  assert.equal(findProject(LIST, '  DOKU | Intern ').id, 'd/1');
+  assert.equal(findProject(LIST, 'b').id, 'b');
+  // Überschriften sind keine Projekte.
+  assert.throws(() => findProject(LIST, 'Kunde A'), /Kein Projekt „Kunde A“\. Zur Wahl stehen: Allgemein, Angebot <neu> & Co, Doku \| intern/);
+  assert.throws(() => findProject([], 'x'), /keine Projekte/);
+  assert.throws(() => findProject([...LIST, { ...LIST[0]!, id: 'z' }], 'Allgemein'), /Mehrere Projekte/);
 });
