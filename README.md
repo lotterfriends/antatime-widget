@@ -127,7 +127,7 @@ Nur auf `127.0.0.1`, Port `47821` (`ANTATIME_WIDGET_PORT` ändert ihn – die Wi
 | `GET /state` | Stand als JSON: `text` (Arbeitszeit heute), `status`, `current`, `today`, `hint`, `running`, `connected`, `configured`, `rev`, `projects` |
 | `GET /state?rev=N` | antwortet erst, wenn sich die Anzeige gegenüber `rev` ändert (spätestens nach 25 s) – so reagieren die Widgets sofort, ohne ständig abzufragen |
 | `POST /start`, `/pause`, `/toggle` | Zeiterfassung steuern |
-| `POST /project?id=ID` | im Projekt `ID` starten bzw. ohne Pause dorthin wechseln; ohne `id` das Standardprojekt. Ändert nichts, wenn das Projekt schon läuft; ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt |
+| `POST /project?id=ID` | im Projekt `ID` starten bzw. ohne Pause dorthin wechseln; ohne `id` das Standardprojekt. Ändert nichts, wenn das Projekt schon läuft; ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt, ebenso jedes, solange in der App nicht auf Projekte gebucht wird |
 | `POST /reload` | Zugangsdaten neu einlesen |
 
 `projects` ist die Projektliste, fertig für die Anzeige (leer, wenn nicht auf Projekte gebucht wird oder es keine gibt): je Zeile `id` (`null` = Standardprojekt), `name`, `running`, `color` (`{"light": "#…", "dark": "#…"}` oder `null` ohne Projektfarben) und `header` – `true` für die Überschrift einer Gruppe, die keine Projektzeile ist.

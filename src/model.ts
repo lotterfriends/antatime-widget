@@ -25,7 +25,8 @@ export interface Entry {
   pending: boolean;
   /**
    * Nur bei ausstehenden Änderungen, die eine laufende Arbeitszeit beendet
-   * haben: Zeitstempel des Stands, auf dem das beruhte (siehe `applyRemote`).
+   * oder umgebucht haben: Zeitstempel des Stands, auf dem das beruhte (siehe
+   * `applyRemote`).
    */
   stopBase?: number;
 }
@@ -157,7 +158,9 @@ export class Vault {
    * ohne zu wissen, dass sie anderswo längst beendet (oder gelöscht) ist,
    * gilt deren Stand – sonst ersetzte „Pause“ nach Tagen ohne Verbindung das
    * richtige Ende durch „jetzt“, und die Arbeitszeit reichte über alle
-   * seither erfassten hinweg.
+   * seither erfassten hinweg. Dasselbe gilt für das Umbuchen einer laufenden
+   * Arbeitszeit auf ein anderes Projekt (`startProject`): Sonst liefe eine
+   * anderswo schon beendete wieder.
    */
   applyRemote(name: string, modified: number, content: string | null): boolean {
     this.clock = Math.max(this.clock, modified);
@@ -267,8 +270,12 @@ export class Vault {
       modified: this.tick(now),
       pending: true,
     };
-    // Pause: Eine laufende Arbeitszeit wurde beendet.
-    if (before && s.end === null && end !== null) entry.stopBase = before.modified;
+    // Pause oder Umbuchen: Eine laufende Arbeitszeit wurde beendet bzw. läuft
+    // geändert weiter. Mehrere solche Änderungen nacheinander beruhen alle
+    // auf dem Stand vor der ersten.
+    if (before && s.end === null && (end !== null || json !== s.json)) {
+      entry.stopBase = before.pending && before.stopBase !== undefined ? before.stopBase : before.modified;
+    }
     this.records.set(`s:${s.id}`, entry);
     this.#sessions = null;
   }
@@ -324,16 +331,17 @@ export class Vault {
    *    Minute, wird er stattdessen umgebucht.
    *  * Läuft das Projekt schon: nichts.
    *
-   * Ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt. Gibt
+   * Ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt –
+   * ebenso jedes, solange in der App nicht auf Projekte gebucht wird. Gibt
    * zurück, ob etwas geändert wurde.
    */
   startProject(projectId: string | null, now: number): boolean {
-    const target = this.#existingProject(projectId);
+    const target = this.#setting('projectBooking') === true ? this.#existingProject(projectId) : null;
     const sessions = this.sessions();
     const running = sessions.filter((s) => s.end === null);
     const current = running[0];
     if (current) {
-      if (this.#bookedProject(current.json.projectId) === target) return false;
+      if (running.every((s) => this.#bookedProject(s.json.projectId) === target)) return false;
       // Mehrere laufende (doppelter Start auf zwei Geräten) werden nicht
       // umgebucht, sondern alle beendet.
       if (running.length === 1 && now - current.start < MIN_BREAK_MS) {
@@ -373,14 +381,10 @@ export class Vault {
   projectRows(): ProjectRow[] {
     if (this.#setting('projectBooking') !== true) return [];
     const projects: { id: string; name: string }[] = [];
-    for (const [key, e] of this.records) {
-      if (!key.startsWith('p:') || key.length === 2 || e.content === null) continue;
-      try {
-        const j = JSON.parse(e.content) as Record<string, unknown> | null;
-        projects.push({ id: key.slice(2), name: typeof j?.name === 'string' ? j.name : '' });
-      } catch {
-        // Unlesbare Datensätze überspringen.
-      }
+    for (const key of this.records.keys()) {
+      if (!key.startsWith('p:')) continue;
+      const name = this.#projectName(key.slice(2));
+      if (name !== null) projects.push({ id: key.slice(2), name });
     }
     // Wie `sortProjects` in der App: nach `projectOrder`, der Rest dahinter
     // nach Namen (ohne Groß-/Kleinschreibung) und ID.
@@ -479,8 +483,25 @@ export class Vault {
    * archiviertes bleibt es selbst.
    */
   #bookedProject(id: unknown): string | null {
-    if (typeof id !== 'string' || id === '') return null;
-    return this.records.get(`p:${id}`)?.content != null ? id : null;
+    return typeof id === 'string' && this.#projectName(id) !== null ? id : null;
+  }
+
+  /**
+   * Name des Projekts `id`; `null`, wenn es das Projekt nicht (mehr) gibt
+   * oder sein Datensatz unlesbar ist – überall dieselbe Entscheidung, damit
+   * Liste, laufendes Projekt und Buchung zusammenpassen.
+   */
+  #projectName(id: string): string | null {
+    const c = id === '' ? null : this.records.get(`p:${id}`)?.content;
+    if (c == null) return null;
+    try {
+      const j = JSON.parse(c) as unknown;
+      if (!j || typeof j !== 'object') return null;
+      const name = (j as Record<string, unknown>).name;
+      return typeof name === 'string' ? name : '';
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -526,7 +547,7 @@ export class Vault {
     if (typeof id !== 'string' || id === '') return null;
     const archived = this.#setting('archivedProjects');
     if (Array.isArray(archived) && archived.includes(id)) return null;
-    return this.records.get(`p:${id}`)?.content != null ? id : null;
+    return this.#projectName(id) !== null ? id : null;
   }
 
   #setting(field: string): unknown {

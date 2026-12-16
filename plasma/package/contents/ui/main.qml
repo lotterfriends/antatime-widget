@@ -26,8 +26,23 @@ PlasmoidItem {
     readonly property bool configured: view !== null && view.configured
     readonly property string label: view !== null ? view.text : "–:––"
 
-    /** Zeilen der Projektliste (siehe `ProjectView` in src/daemon.ts). */
-    readonly property var projects: configured && view.projects ? view.projects : []
+    /**
+     * Zeilen der Projektliste (siehe `ProjectView` in src/daemon.ts). Nur
+     * ersetzt, wenn sich ihr Inhalt ändert: Der Dienst antwortet auch ohne
+     * Änderung (Long-Polling), und jede neue Liste legt alle Zeilen neu an –
+     * ein Klick in dem Moment ginge verloren.
+     */
+    property var projects: []
+    property string projectsKey: "[]"
+    onViewChanged: {
+        // Nicht über `configured`: Das ist hier evtl. noch nicht neu berechnet.
+        const rows = view !== null && view.configured && view.projects ? view.projects : [];
+        const key = JSON.stringify(rows);
+        if (key !== projectsKey) {
+            projectsKey = key;
+            projects = rows;
+        }
+    }
     /** Dunkles Farbschema? Danach richten sich die Farbpunkte der Projekte. */
     readonly property bool darkTheme: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
 
@@ -252,6 +267,7 @@ PlasmoidItem {
                                 level: 5
                                 opacity: 0.7
                                 elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: projectRow.modelData.name
                             }
 

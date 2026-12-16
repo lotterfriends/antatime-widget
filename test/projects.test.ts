@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ACCENT_COLOR, fallbackProjectColor, paletteColor } from '../src/colors.ts';
 import { projectView } from '../src/daemon.ts';
@@ -212,7 +216,6 @@ test('Projekt wechseln unter einer Minute: umbuchen statt teilen', () => {
     id: 's1', start: '2026-11-25T08:00:00.000', startUtc: new Date(at(8)).toISOString(), note: 'Büro', projectId: 'b',
   });
   assert.equal(v.records.get('s:s1')!.pending, true);
-  assert.equal(v.records.get('s:s1')!.stopBase, undefined);
   // Aufs Standardprojekt umbuchen entfernt das Projekt.
   v.startProject(null, at(8, 0, 30));
   assert.equal('projectId' in stored(v, 's1'), false);
@@ -264,4 +267,103 @@ test('Pause am laufenden Projekt beendet es; mehrere laufende enden beim Wechsel
   session(twice, 's2', at(8, 59, 30), null, 'a');
   twice.startProject('b', at(9));
   assert.deepEqual(twice.sessions().map((s) => [s.end, s.json.projectId]), [[at(9), 'a'], [at(9), 'a'], [null, 'b']]);
+});
+
+test('Umbuchen auf veraltetem Stand lässt eine anderswo beendete Arbeitszeit nicht wieder laufen', () => {
+  const running = JSON.stringify({ id: 's1', startUtc: new Date(at(8)).toISOString(), projectId: 'a' });
+  const ended = JSON.stringify({
+    id: 's1', startUtc: new Date(at(8)).toISOString(), endUtc: new Date(at(8, 0, 20)).toISOString(), projectId: 'a',
+  });
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.applyRemote('s:s1', 5, running);
+  v.startProject('b', at(8, 0, 40));
+  assert.equal(v.records.get('s:s1')!.stopBase, 5);
+  // Nochmals umbuchen und pausieren: Alles beruht auf dem Stand vor der ersten Änderung.
+  v.startProject('c', at(8, 0, 50));
+  assert.equal(v.records.get('s:s1')!.stopBase, 5);
+  // Das Ende vom anderen Gerät (älter als die Umbuchung) gilt.
+  assert.equal(v.applyRemote('s:s1', 6, ended), true);
+  assert.equal(v.sessions()[0]!.end, at(8, 0, 20));
+  assert.equal(v.sessions()[0]!.json.projectId, 'a');
+  assert.deepEqual(v.pending(), []);
+
+  // Ohne Ende vom anderen Gerät gewinnt die neuere Umbuchung wie üblich.
+  const w = setup({ projectBooking: true }, PROJECTS);
+  w.applyRemote('s:s1', 5, running);
+  w.startProject('b', at(8, 0, 40));
+  assert.equal(w.applyRemote('s:s1', 6, JSON.stringify({ ...JSON.parse(running), note: 'x' })), false);
+  assert.equal(w.sessions()[0]!.json.projectId, 'b');
+  assert.equal(w.sessions()[0]!.end, null);
+
+  // Der vermerkte Stand übersteht Speichern und Laden.
+  const copy = new Vault();
+  copy.load(JSON.parse(JSON.stringify(w.toJSON())));
+  assert.equal(copy.records.get('s:s1')!.stopBase, 5);
+});
+
+test('Mehrere laufende in verschiedenen Projekten: Der Klick beendet alle und beginnt neu', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  session(v, 's1', at(8), null, 'a');
+  session(v, 's2', at(8, 5), null, 'b');
+  assert.equal(v.startProject('a', at(9)), true);
+  assert.deepEqual(v.sessions().map((s) => [s.end, s.json.projectId]), [[at(9), 'a'], [at(9), 'b'], [null, 'a']]);
+  // Laufen alle schon im gewählten Projekt: nichts.
+  const same = setup({ projectBooking: true }, PROJECTS);
+  session(same, 's1', at(8), null, 'a');
+  session(same, 's2', at(8, 5), null, 'a');
+  assert.equal(same.startProject('a', at(9)), false);
+  assert.deepEqual(same.pending(), []);
+});
+
+test('Projekt starten ohne „Auf Projekte buchen“ bucht aufs Standardprojekt', () => {
+  const v = setup({}, PROJECTS);
+  assert.equal(v.startProject('a', at(8)), true);
+  assert.equal('projectId' in stored(v, v.sessions()[0]!.id), false);
+  assert.equal(v.startProject('b', at(9)), false);
+});
+
+test('Unlesbarer Projektdatensatz zählt überall als Standardprojekt', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.applyRemote('p:x', 1, '{kaputt');
+  v.applyRemote('p:y', 1, '"nur Text"');
+  session(v, 's1', at(8), null, 'x');
+  assert.deepEqual(names(v), ['Allgemein*', 'angebot', 'Webshop', 'Zentrale']);
+  assert.equal(v.startProject(null, at(9)), false);
+  assert.equal(v.startProject('y', at(9)), false);
+  v.toggle(at(10));
+  v.startProject('x', at(11));
+  assert.equal('projectId' in v.sessions()[1]!.json, false);
+});
+
+test('Dienst: POST /project startet und wechselt, die Anzeige ändert sich nur bei Änderungen', () => {
+  // Eigener Prozess: Der Dienst speichert seinen Zustand unter XDG_STATE_HOME.
+  const dir = mkdtempSync(join(tmpdir(), 'antatime-widget-test-'));
+  try {
+    const out = execFileSync(process.execPath, [join(import.meta.dirname, 'daemon-http.ts')], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: join(dir, 'state'),
+        XDG_CONFIG_HOME: join(dir, 'config'),
+        XDG_DATA_HOME: join(dir, 'data'),
+      },
+    });
+    assert.deepEqual(JSON.parse(out), {
+      state: 'pausiert: Allgemein, Angebot, Webshop',
+      unchanged: true,
+      startA: 'läuft: Allgemein, Angebot, Webshop*',
+      revUp: true,
+      again: 'läuft: Allgemein, Angebot, Webshop*',
+      revSame: true,
+      switchB: 'läuft: Allgemein, Angebot*, Webshop',
+      standard: 'läuft: Allgemein*, Angebot, Webshop',
+      pause: 'pausiert: Allgemein, Angebot, Webshop',
+      get: 'HTTP 404',
+      origin: 'HTTP 403',
+      longPoll: 'läuft: Allgemein, Angebot, Webshop*',
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
