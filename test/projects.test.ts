@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ACCENT_COLOR, fallbackProjectColor, paletteColor } from '../src/colors.ts';
+import { projectView } from '../src/daemon.ts';
+import { Vault } from '../src/model.ts';
+
+const at = (h: number, m = 0, s = 0) => new Date(2026, 10, 25, h, m, s).getTime(); // Mittwoch
+
+/** Vault mit Einstellungen und Projekten (`id: name`). */
+function setup(settings: Record<string, unknown>, projects: Record<string, string> = {}): Vault {
+  const v = new Vault();
+  for (const [k, value] of Object.entries(settings)) v.applyRemote(`c:${k}`, 1, JSON.stringify(value));
+  for (const [id, name] of Object.entries(projects)) v.applyRemote(`p:${id}`, 1, JSON.stringify({ id, name }));
+  return v;
+}
+
+function session(v: Vault, id: string, start: number, end: number | null, projectId?: string): void {
+  const json: Record<string, unknown> = { id, startUtc: new Date(start).toISOString() };
+  if (end !== null) json.endUtc = new Date(end).toISOString();
+  if (projectId !== undefined) json.projectId = projectId;
+  v.applyRemote(`s:${id}`, 1, JSON.stringify(json));
+}
+
+/** Zeilen kurz: Überschriften als `# Name`, das laufende Projekt mit `*`. */
+const names = (v: Vault) => v.projectRows().map((r) => (r.header ? `# ${r.name}` : r.running ? `${r.name}*` : r.name));
+const row = (v: Vault, id: string | null) => v.projectRows().find((r) => !r.header && r.id === id)!;
+const stored = (v: Vault, id: string) => JSON.parse(v.records.get(`s:${id}`)!.content!) as Record<string, unknown>;
+
+const PROJECTS = { a: 'Webshop', b: 'angebot', c: 'Zentrale' };
+
+test('Projektliste: nur mit „Auf Projekte buchen“ und nur mit Projekten', () => {
+  assert.deepEqual(names(setup({}, PROJECTS)), []);
+  assert.deepEqual(names(setup({ projectBooking: false }, PROJECTS)), []);
+  assert.deepEqual(names(setup({ projectBooking: true })), []);
+  // Nur archivierte: nichts zur Wahl außer dem Standardprojekt.
+  assert.deepEqual(names(setup({ projectBooking: true, archivedProjects: ['a'] }, { a: 'Webshop' })), []);
+});
+
+test('Projektliste: Standardprojekt zuerst, dann nach Name und ID bzw. projectOrder', () => {
+  assert.deepEqual(names(setup({ projectBooking: true }, PROJECTS)), ['Allgemein', 'angebot', 'Webshop', 'Zentrale']);
+  assert.deepEqual(
+    names(setup({ projectBooking: true, defaultProjectName: 'Sonstiges', projectOrder: ['c', 'weg', 'a', 'c'] }, PROJECTS)),
+    ['Sonstiges', 'Zentrale', 'Webshop', 'angebot'],
+  );
+  // Gleicher Name: nach ID.
+  assert.deepEqual(
+    setup({ projectBooking: true }, { y: 'Gleich', x: 'gleich' }).projectRows().map((r) => r.id),
+    [null, 'x', 'y'],
+  );
+  // Gelöschte Projekte fehlen.
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.applyRemote('p:b', 2, null);
+  assert.deepEqual(names(v), ['Allgemein', 'Webshop', 'Zentrale']);
+});
+
+test('Projektliste: archivierte fehlen – außer dem gerade laufenden', () => {
+  const v = setup({ projectBooking: true, archivedProjects: ['a', 'b'] }, PROJECTS);
+  assert.deepEqual(names(v), ['Allgemein', 'Zentrale']);
+  session(v, 's1', at(8), null, 'a');
+  assert.deepEqual(names(v), ['Allgemein', 'Webshop*', 'Zentrale']);
+  v.toggle(at(9));
+  assert.deepEqual(names(v), ['Allgemein', 'Zentrale']);
+});
+
+test('Projektliste: das laufende Projekt ist markiert, ein gelöschtes zählt als Standardprojekt', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  assert.deepEqual(names(v), ['Allgemein', 'angebot', 'Webshop', 'Zentrale']);
+  session(v, 's1', at(8), null, 'c');
+  assert.deepEqual(names(v), ['Allgemein', 'angebot', 'Webshop', 'Zentrale*']);
+  session(v, 's1', at(8), null, 'weg');
+  assert.deepEqual(names(v), ['Allgemein*', 'angebot', 'Webshop', 'Zentrale']);
+  session(v, 's1', at(8), null);
+  assert.deepEqual(names(v), ['Allgemein*', 'angebot', 'Webshop', 'Zentrale']);
+});
+
+test('Projektliste: Gruppen als Überschriften, erst die Projekte ohne Gruppe', () => {
+  const groups = [
+    { id: 'g1', name: 'Kunde A', projects: ['c', 'weg', 'a'] },
+    { id: 'g2', name: 'Leer', projects: ['x'] },
+    // `a` steht schon in der ersten Gruppe.
+    { id: 'g3', name: 'Kunde B', projects: ['a', 'd'] },
+    { id: 'g1', name: 'Doppelt', projects: ['b'] },
+    { name: 'Ohne ID', projects: ['b'] },
+  ];
+  const projects = { ...PROJECTS, d: 'Doku', x: 'Alt' };
+  const settings = { projectBooking: true, projectGroups: groups, archivedProjects: ['x'] };
+  // Ausgeschaltet wirken die Gruppen nicht.
+  assert.deepEqual(names(setup(settings, projects)), ['Allgemein', 'angebot', 'Doku', 'Webshop', 'Zentrale']);
+  const v = setup({ ...settings, projectGrouping: true }, projects);
+  assert.deepEqual(names(v), ['Allgemein', 'angebot', '# Kunde A', 'Webshop', 'Zentrale', '# Kunde B', 'Doku']);
+  // Das laufende archivierte Projekt bringt seine Gruppe mit.
+  session(v, 's1', at(8), null, 'x');
+  assert.deepEqual(names(v).slice(-4), ['# Leer', 'Alt*', '# Kunde B', 'Doku']);
+});
+
+test('Projektliste: Farben nur eingeschaltet; zugewiesen, sonst aus der ID', () => {
+  assert.equal(fallbackProjectColor('a'), 97 % 6);
+  assert.equal(fallbackProjectColor('ab'), (97 * 31 + 98) % 6);
+  // Lange IDs: wie in Dart mit ganzen Zahlen gerechnet (hier per BigInt).
+  const exact = (id: string) => {
+    let h = 0n;
+    for (const c of id) h = (h * 31n + BigInt(c.charCodeAt(0))) & 0x3fffffffn;
+    return Number(h % 6n);
+  };
+  for (const id of ['mhu2k9x4abcdefgh', '1ipq3x7v9k2f0zzzz', 'Ärger-ß-Projekt']) {
+    assert.equal(fallbackProjectColor(id), exact(id));
+  }
+
+  const off = setup({ projectBooking: true, projectColorMap: { a: 4 } }, PROJECTS);
+  assert.deepEqual(off.projectRows().map((r) => [r.color, r.accent]), Array(4).fill([null, false]));
+
+  const v = setup({ projectBooking: true, projectColors: true, projectColorMap: { a: 4, b: 9 } }, PROJECTS);
+  assert.deepEqual(row(v, null), {
+    id: null, name: 'Allgemein', header: false, color: null, shade: 0, accent: true, running: false,
+  });
+  assert.equal(row(v, 'a').color, 4);
+  assert.equal(row(v, 'b').color, fallbackProjectColor('b')); // 9 ist kein Platz der Palette
+  assert.equal(row(v, 'c').color, fallbackProjectColor('c'));
+  assert.equal(row(v, 'a').shade, 0);
+});
+
+test('Projektliste: in Gruppen die Gruppenfarbe mit Schattierung', () => {
+  const projects = { a: 'A', b: 'B', c: 'C', d: 'D', e: 'E', f: 'F' };
+  const groups = [
+    { id: 'g1', name: 'Eins', color: 2, projects: ['a', 'b', 'c', 'd'], shades: { b: 0, c: 7 } },
+    { id: 'g2', name: 'Zwei', projects: ['e'] },
+  ];
+  const v = setup(
+    { projectBooking: true, projectColors: true, projectGrouping: true, projectGroups: groups, projectColorMap: { a: 5, f: 1 } },
+    projects,
+  );
+  const cs = (id: string) => [row(v, id).color, row(v, id).shade];
+  assert.deepEqual(cs('a'), [2, 0]); // Platz 0 in der Gruppe; die eigene Farbe gilt dort nicht
+  assert.deepEqual(cs('b'), [2, 0]); // gespeicherte Schattierung
+  assert.deepEqual(cs('c'), [2, 2]); // 7 ist ungültig → Platz 2
+  assert.deepEqual(cs('d'), [2, 0]); // Platz 3 modulo 3
+  assert.deepEqual(cs('e'), [fallbackProjectColor('g2'), 0]);
+  assert.deepEqual(cs('f'), [1, 0]);
+  // Überschriften tragen keine Farbe.
+  assert.deepEqual(v.projectRows().filter((r) => r.header).map((r) => [r.color, r.accent]), [[null, false], [null, false]]);
+});
+
+test('Farben der Anzeige: Palette der App, Standardprojekt in der Grundfarbe', () => {
+  assert.deepEqual(paletteColor(0), { light: '#0B61A4', dark: '#A0C9FF' });
+  assert.deepEqual(paletteColor(5, 1), { light: '#AE68B0', dark: '#C57CC6' });
+  assert.deepEqual(paletteColor(2, 2), { light: '#114801', dark: '#4D8439' });
+  const base = { id: 'a', name: 'A', header: false, shade: 0, accent: false, running: true };
+  assert.deepEqual(projectView({ ...base, color: 3, shade: 1 }), {
+    id: 'a', name: 'A', header: false, running: true, color: { light: '#8575CC', dark: '#9A89E2' },
+  });
+  assert.equal(projectView({ ...base, color: null }).color, null);
+  assert.deepEqual(projectView({ ...base, id: null, color: null, accent: true }).color, ACCENT_COLOR);
+  assert.deepEqual(ACCENT_COLOR, { light: '#00796B', dark: '#80CBC4' });
+});
+
+test('Projekt starten: neuer Abschnitt im gewählten Projekt', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  assert.equal(v.startProject('a', at(8)), true);
+  const [s] = v.sessions();
+  assert.deepEqual(Object.keys(stored(v, s!.id)), ['id', 'start', 'startUtc', 'projectId']);
+  assert.equal(stored(v, s!.id).projectId, 'a');
+  assert.equal(s!.start, at(8));
+  assert.deepEqual(v.pending(), [`s:${s!.id}`]);
+  // Läuft das Projekt schon: nichts.
+  assert.equal(v.startProject('a', at(8, 30)), false);
+  assert.equal(v.sessions().length, 1);
+
+  const d = setup({ projectBooking: true }, PROJECTS);
+  d.startProject(null, at(8));
+  assert.equal('projectId' in stored(d, d.sessions()[0]!.id), false);
+  assert.equal(d.startProject(null, at(9)), false);
+});
+
+test('Projekt starten: gelöschte und archivierte zählen als Standardprojekt', () => {
+  for (const id of ['weg', 'a']) {
+    const v = setup({ projectBooking: true, archivedProjects: ['a'] }, PROJECTS);
+    v.startProject(id, at(8));
+    assert.equal('projectId' in stored(v, v.sessions()[0]!.id), false);
+    assert.equal(row(v, null).running, true);
+  }
+});
+
+test('Projekt wechseln: der laufende Abschnitt endet, der neue beginnt ohne Pause', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.applyRemote('s:s1', 5, JSON.stringify({ id: 's1', startUtc: new Date(at(8)).toISOString(), note: 'Büro', projectId: 'a', neu: 1 }));
+  assert.equal(v.startProject('b', at(9)), true);
+  const [first, second] = v.sessions();
+  assert.equal(v.sessions().length, 2);
+  assert.equal(first!.end, at(9));
+  assert.deepEqual(Object.keys(stored(v, 's1')), ['id', 'start', 'startUtc', 'end', 'endUtc', 'note', 'projectId', 'neu']);
+  assert.equal(stored(v, 's1').projectId, 'a');
+  // Wie bei „Pause“: Der Stand, auf dem das Ende beruht, ist vermerkt.
+  assert.equal(v.records.get('s:s1')!.stopBase, 5);
+  assert.equal(second!.start, at(9));
+  assert.equal(second!.end, null);
+  assert.equal(second!.json.projectId, 'b');
+  assert.equal(v.today(at(10)).workedMs, 2 * 3_600_000);
+  assert.deepEqual(names(v), ['Allgemein', 'angebot*', 'Webshop', 'Zentrale']);
+  // Zum Standardprojekt.
+  v.startProject(null, at(10));
+  assert.equal(v.sessions().length, 3);
+  assert.equal('projectId' in v.sessions()[2]!.json, false);
+  assert.equal(row(v, null).running, true);
+});
+
+test('Projekt wechseln unter einer Minute: umbuchen statt teilen', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.applyRemote('s:s1', 5, JSON.stringify({ id: 's1', startUtc: new Date(at(8)).toISOString(), note: 'Büro', projectId: 'a' }));
+  assert.equal(v.startProject('b', at(8, 0, 59)), true);
+  assert.equal(v.sessions().length, 1);
+  assert.deepEqual(stored(v, 's1'), {
+    id: 's1', start: '2026-11-25T08:00:00.000', startUtc: new Date(at(8)).toISOString(), note: 'Büro', projectId: 'b',
+  });
+  assert.equal(v.records.get('s:s1')!.pending, true);
+  assert.equal(v.records.get('s:s1')!.stopBase, undefined);
+  // Aufs Standardprojekt umbuchen entfernt das Projekt.
+  v.startProject(null, at(8, 0, 30));
+  assert.equal('projectId' in stored(v, 's1'), false);
+  assert.equal(v.sessions()[0]!.end, null);
+  // Ab einer Minute wird geteilt.
+  v.startProject('c', at(8, 1));
+  assert.equal(v.sessions().length, 2);
+  assert.equal(v.sessions()[0]!.end, at(8, 1));
+});
+
+test('Projekt starten nach unter einer Minute Pause: fortsetzen nur im selben Projekt', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  session(v, 's1', at(8), at(9), 'a');
+  assert.equal(v.startProject('a', at(9, 0, 30)), true);
+  assert.equal(v.sessions().length, 1);
+  assert.equal(v.sessions()[0]!.end, null);
+
+  const other = setup({ projectBooking: true }, PROJECTS);
+  session(other, 's1', at(8), at(9), 'a');
+  other.startProject('b', at(9, 0, 30));
+  assert.equal(other.sessions().length, 2);
+  assert.equal(other.sessions()[0]!.end, at(9));
+  assert.equal(other.sessions()[1]!.json.projectId, 'b');
+
+  // Nach einer echten Pause immer ein neuer Abschnitt.
+  const later = setup({ projectBooking: true }, PROJECTS);
+  session(later, 's1', at(8), at(9), 'a');
+  later.startProject('a', at(9, 1));
+  assert.equal(later.sessions().length, 2);
+
+  // Standardprojekt setzt einen Abschnitt ohne Projekt fort.
+  const std = setup({ projectBooking: true }, PROJECTS);
+  session(std, 's1', at(8), at(9));
+  std.startProject(null, at(9, 0, 10));
+  assert.equal(std.sessions().length, 1);
+});
+
+test('Pause am laufenden Projekt beendet es; mehrere laufende enden beim Wechsel alle', () => {
+  const v = setup({ projectBooking: true }, PROJECTS);
+  v.startProject('a', at(8));
+  assert.equal(row(v, 'a').running, true);
+  assert.equal(v.toggle(at(9), false), true);
+  assert.equal(v.projectRows().some((r) => r.running), false);
+  assert.equal(v.today(at(9, 30)).running, false);
+  assert.equal(v.today(at(9, 30)).workedMs, 3_600_000);
+
+  const twice = setup({ projectBooking: true }, PROJECTS);
+  session(twice, 's1', at(8), null, 'a');
+  session(twice, 's2', at(8, 59, 30), null, 'a');
+  twice.startProject('b', at(9));
+  assert.deepEqual(twice.sessions().map((s) => [s.end, s.json.projectId]), [[at(9), 'a'], [at(9), 'a'], [null, 'b']]);
+});

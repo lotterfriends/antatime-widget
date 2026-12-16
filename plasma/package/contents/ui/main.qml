@@ -8,7 +8,9 @@ import org.kde.plasma.plasmoid
 
 /**
  * AnTaTime in der Kontrollleiste: Symbol und Arbeitszeit von heute.
- * Klick öffnet die Übersicht mit Start/Pause, Mittelklick schaltet direkt um.
+ * Klick öffnet die Übersicht mit Start/Pause und – wenn in der App auf
+ * Projekte gebucht wird – den Projekten zum Starten und Wechseln;
+ * Mittelklick schaltet direkt um.
  *
  * Die Logik steckt im Dienst `antatime-widget` (lokale HTTP-Schnittstelle);
  * hier wird nur angezeigt, was er liefert.
@@ -23,6 +25,11 @@ PlasmoidItem {
     readonly property bool running: view !== null && view.running
     readonly property bool configured: view !== null && view.configured
     readonly property string label: view !== null ? view.text : "–:––"
+
+    /** Zeilen der Projektliste (siehe `ProjectView` in src/daemon.ts). */
+    readonly property var projects: configured && view.projects ? view.projects : []
+    /** Dunkles Farbschema? Danach richten sich die Farbpunkte der Projekte. */
+    readonly property bool darkTheme: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
 
     /** Verwirft Antworten überholter Abfragen. */
     property int generation: 0
@@ -69,6 +76,14 @@ PlasmoidItem {
 
     function toggle() {
         send(running ? "pause" : "start");
+    }
+
+    /** Knopf einer Projektzeile: am laufenden Projekt Pause, sonst Start bzw. Wechsel. */
+    function startProject(row) {
+        if (row.running)
+            send("pause");
+        else
+            send("project" + (row.id !== null ? "?id=" + encodeURIComponent(row.id) : ""));
     }
 
     Timer {
@@ -193,6 +208,94 @@ PlasmoidItem {
                 icon.name: root.running ? "media-playback-pause" : "media-playback-start"
                 text: root.running ? "Pause" : "Start"
                 onClicked: root.toggle()
+            }
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: root.projects.length > 0
+            }
+
+            // Projekte: Standardprojekt, Projekte ohne Gruppe, dann je Gruppe
+            // eine Überschrift mit ihren Projekten.
+            PlasmaComponents.ScrollView {
+                id: projectScroll
+                Layout.fillWidth: true
+                // Lange Listen rollen, statt das Fenster über den Bildschirm wachsen zu lassen.
+                Layout.preferredHeight: Math.min(projectList.implicitHeight, Kirigami.Units.gridUnit * 18)
+                visible: root.projects.length > 0
+                contentWidth: availableWidth
+
+                ColumnLayout {
+                    id: projectList
+                    width: projectScroll.availableWidth
+                    spacing: 0
+
+                    Repeater {
+                        model: root.projects
+
+                        delegate: RowLayout {
+                            id: projectRow
+
+                            required property var modelData
+                            readonly property bool header: modelData.header
+                            readonly property string action: modelData.running ? "Pause" : root.running ? "Hierhin wechseln" : "Starten"
+
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+
+                            Kirigami.Heading {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Kirigami.Units.smallSpacing
+                                Layout.bottomMargin: Kirigami.Units.smallSpacing
+                                visible: projectRow.header
+                                level: 5
+                                opacity: 0.7
+                                elide: Text.ElideRight
+                                text: projectRow.modelData.name
+                            }
+
+                            // Farbpunkt: reine Zierde neben dem Namen.
+                            Rectangle {
+                                visible: !projectRow.header && projectRow.modelData.color !== null
+                                implicitWidth: Math.round(Kirigami.Units.gridUnit * 0.6)
+                                implicitHeight: implicitWidth
+                                radius: width / 2
+                                color: projectRow.modelData.color !== null
+                                    ? (root.darkTheme ? projectRow.modelData.color.dark : projectRow.modelData.color.light)
+                                    : "transparent"
+                            }
+
+                            PlasmaComponents.Label {
+                                Layout.fillWidth: true
+                                visible: !projectRow.header
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.bold: projectRow.modelData.running
+                                text: projectRow.modelData.name
+                            }
+
+                            // Das laufende Projekt: fett, „läuft“ und der Pause-Knopf – nicht nur Farbe.
+                            PlasmaComponents.Label {
+                                visible: !projectRow.header && projectRow.modelData.running
+                                text: "läuft"
+                                color: Kirigami.Theme.positiveTextColor
+                            }
+
+                            PlasmaComponents.ToolButton {
+                                visible: !projectRow.header
+                                icon.name: projectRow.modelData.running ? "media-playback-pause" : "media-playback-start"
+                                text: projectRow.action
+                                display: PlasmaComponents.AbstractButton.IconOnly
+                                Accessible.name: projectRow.action + ": " + projectRow.modelData.name
+                                PlasmaComponents.ToolTip.text: projectRow.action
+                                PlasmaComponents.ToolTip.visible: hovered
+                                PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                onClicked: root.startProject(projectRow.modelData)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

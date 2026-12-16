@@ -5,12 +5,13 @@
  *
  *  * `s:<id>`   eine Arbeitszeit
  *  * `a:<id>`   eine Abwesenheit (wird nur durchgereicht)
- *  * `p:<id>`   ein Projekt (nur, ob es das Projekt noch gibt)
+ *  * `p:<id>`   ein Projekt (`{id,name}`)
  *  * `c:<feld>` eine Einstellung
  *
  * Inhalte bleiben als JSON-Text gespeichert, so wie sie vom Server kamen. Das
  * Widget ändert ausschließlich Arbeitszeiten.
  */
+import { PROJECT_COLORS, PROJECT_SHADES, fallbackProjectColor } from './colors.ts';
 
 /** Kürzere Unterbrechungen gelten nicht als Pause (wie in der App). */
 export const MIN_BREAK_MS = 60_000;
@@ -56,6 +57,37 @@ export interface TodayStats {
   workedMs: number;
   targetMs: number;
 }
+
+/** Name des Standardprojekts, solange in der App keiner vergeben ist. */
+export const DEFAULT_PROJECT_NAME = 'Allgemein';
+
+/**
+ * Eine Zeile der Projektliste: ein Projekt (`id` `null` = Standardprojekt)
+ * oder die Überschrift einer Gruppe (`header`). `color` und `shade` sind
+ * Plätze der Palette (siehe colors.ts); `color` `null` = keine Palettenfarbe,
+ * `accent` = Grundfarbe der App (Standardprojekt bei eingeschalteten Farben).
+ */
+export interface ProjectRow {
+  id: string | null;
+  name: string;
+  header: boolean;
+  color: number | null;
+  shade: number;
+  accent: boolean;
+  /** Läuft die Zeiterfassung gerade in diesem Projekt? */
+  running: boolean;
+}
+
+interface Group {
+  id: string;
+  name: string;
+  color: number;
+  projects: string[];
+  shades: Record<string, unknown>;
+}
+
+const isIndex = (v: unknown, count: number): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < count;
 
 function parseTime(utc: unknown, local: unknown): number | null {
   // `startUtc`/`endUtc` gehen vor; `start`/`end` sind Ortszeit ohne Zone.
@@ -222,10 +254,16 @@ export class Vault {
     return out;
   }
 
-  #setSession(s: Session, start: number, end: number | null, now: number): void {
+  #setSession(
+    s: Session,
+    start: number,
+    end: number | null,
+    now: number,
+    json: Record<string, unknown> = s.json,
+  ): void {
     const before = this.records.get(`s:${s.id}`);
     const entry: Entry = {
-      content: sessionContent(s.json, start, end),
+      content: sessionContent(json, start, end),
       modified: this.tick(now),
       pending: true,
     };
@@ -262,11 +300,187 @@ export class Vault {
         return true;
       }
     }
+    this.#addSession(now, this.#autoProjectId(now));
+    return true;
+  }
+
+  /** Legt einen ab `now` laufenden Abschnitt im Projekt `projectId` an. */
+  #addSession(now: number, projectId: string | null): void {
     const id = newId(now);
-    const projectId = this.#autoProjectId(now);
     const json = projectId === null ? { id } : { id, projectId };
     this.#setSession({ id, start: now, end: null, json }, now, null, now);
+  }
+
+  /**
+   * Startet im Projekt `projectId` (`null` = Standardprojekt) bzw. bucht die
+   * laufende Arbeitszeit ab jetzt darauf – wie `TrackingStore.startProject`
+   * der Android-App (`toggle` mit `chooseProject` und `switchProject` in
+   * Dart):
+   *
+   *  * Läuft nichts: neuer Abschnitt im Projekt; nach weniger als einer
+   *    Minute Pause wird der letzte fortgesetzt, falls er im selben lief.
+   *  * Läuft ein anderes Projekt: Der Abschnitt endet, und ohne Pause
+   *    beginnt ein neuer im gewählten. Läuft er erst seit weniger als einer
+   *    Minute, wird er stattdessen umgebucht.
+   *  * Läuft das Projekt schon: nichts.
+   *
+   * Ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt. Gibt
+   * zurück, ob etwas geändert wurde.
+   */
+  startProject(projectId: string | null, now: number): boolean {
+    const target = this.#existingProject(projectId);
+    const sessions = this.sessions();
+    const running = sessions.filter((s) => s.end === null);
+    const current = running[0];
+    if (current) {
+      if (this.#bookedProject(current.json.projectId) === target) return false;
+      // Mehrere laufende (doppelter Start auf zwei Geräten) werden nicht
+      // umgebucht, sondern alle beendet.
+      if (running.length === 1 && now - current.start < MIN_BREAK_MS) {
+        const { projectId: _p, ...rest } = current.json;
+        const json = target === null ? rest : { ...rest, projectId: target };
+        this.#setSession(current, current.start, null, now, json);
+        return true;
+      }
+      for (const s of running) this.#setSession(s, s.start, Math.max(now, s.start), now);
+      this.#addSession(now, target);
+      return true;
+    }
+    let last: Session | null = null;
+    for (const s of sessions) if (!last || s.end! > last.end!) last = s;
+    if (last) {
+      const gap = now - last.end!;
+      const lastProject = typeof last.json.projectId === 'string' && last.json.projectId !== ''
+        ? last.json.projectId
+        : null;
+      if (gap >= 0 && gap < MIN_BREAK_MS && lastProject === target) {
+        this.#setSession(last, last.start, null, now);
+        return true;
+      }
+    }
+    this.#addSession(now, target);
     return true;
+  }
+
+  /**
+   * Die Projekte, die zur Wahl stehen, wie in der Auswahl der App
+   * (`AppData.projectSections`) und im Android-Widget
+   * (`TrackingStore.projectRows`): das Standardprojekt, die nicht
+   * archivierten ohne Gruppe, dann je Gruppe eine Überschrift und ihre
+   * Projekte – in der Reihenfolge der App. Leer, wenn nicht auf Projekte
+   * gebucht wird oder außer dem Standardprojekt keines zur Wahl steht.
+   */
+  projectRows(): ProjectRow[] {
+    if (this.#setting('projectBooking') !== true) return [];
+    const projects: { id: string; name: string }[] = [];
+    for (const [key, e] of this.records) {
+      if (!key.startsWith('p:') || key.length === 2 || e.content === null) continue;
+      try {
+        const j = JSON.parse(e.content) as Record<string, unknown> | null;
+        projects.push({ id: key.slice(2), name: typeof j?.name === 'string' ? j.name : '' });
+      } catch {
+        // Unlesbare Datensätze überspringen.
+      }
+    }
+    // Wie `sortProjects` in der App: nach `projectOrder`, der Rest dahinter
+    // nach Namen (ohne Groß-/Kleinschreibung) und ID.
+    const rank = new Map<string, number>();
+    const order = this.#setting('projectOrder');
+    if (Array.isArray(order)) for (const id of order) if (typeof id === 'string' && !rank.has(id)) rank.set(id, rank.size);
+    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    projects.sort((a, b) => {
+      const ra = rank.get(a.id);
+      const rb = rank.get(b.id);
+      if (ra !== undefined || rb !== undefined) {
+        if (ra === undefined) return 1;
+        if (rb === undefined) return -1;
+        return ra - rb;
+      }
+      return cmp(a.name.toLowerCase(), b.name.toLowerCase()) || cmp(a.id, b.id);
+    });
+
+    const current = this.sessions().find((s) => s.end === null);
+    const isRunning = current !== undefined;
+    const runningProject = current ? this.#bookedProject(current.json.projectId) : null;
+    // Das laufende Projekt bleibt in der Liste, auch wenn es inzwischen
+    // archiviert wurde – sonst ließe es sich hier nicht pausieren.
+    const archivedList = this.#setting('archivedProjects');
+    const archived = new Set<unknown>(Array.isArray(archivedList) ? archivedList : []);
+    const active = projects.filter((p) => !archived.has(p.id) || (isRunning && p.id === runningProject));
+    if (active.length === 0) return [];
+
+    const colors = this.#setting('projectColors') === true;
+    const colorMapSetting = this.#setting('projectColorMap');
+    const colorMap = (colorMapSetting && typeof colorMapSetting === 'object' ? colorMapSetting : {}) as Record<string, unknown>;
+
+    // Gruppen gelten nur eingeschaltet; ein Projekt gehört zur ersten, die
+    // es nennt.
+    const groups: Group[] = [];
+    const groupList = this.#setting('projectGroups');
+    if (this.#setting('projectGrouping') === true && Array.isArray(groupList)) {
+      for (const g of groupList as unknown[]) {
+        if (!g || typeof g !== 'object') continue;
+        const { id, name, color, projects: members, shades } = g as Record<string, unknown>;
+        if (typeof id !== 'string' || id === '' || typeof name !== 'string') continue;
+        if (groups.some((x) => x.id === id)) continue;
+        groups.push({
+          id,
+          name,
+          color: isIndex(color, PROJECT_COLORS) ? color : fallbackProjectColor(id),
+          projects: [...new Set(Array.isArray(members) ? members.filter((p) => typeof p === 'string' && p !== '') : [])],
+          shades: (shades && typeof shades === 'object' ? shades : {}) as Record<string, unknown>,
+        });
+      }
+    }
+    const groupOf = (id: string) => groups.find((g) => g.projects.includes(id));
+
+    const row = (p: { id: string; name: string }): ProjectRow => {
+      const g = groupOf(p.id);
+      const own = colorMap[p.id];
+      const stored = g?.shades[p.id];
+      return {
+        id: p.id,
+        name: p.name,
+        header: false,
+        color: !colors ? null : g ? g.color : isIndex(own, PROJECT_COLORS) ? own : fallbackProjectColor(p.id),
+        // Die beim Aufnehmen in die Gruppe vergebene Schattierung; fehlt
+        // sie, nach dem Platz in der Gruppe.
+        shade: !g ? 0 : isIndex(stored, PROJECT_SHADES) ? stored : g.projects.indexOf(p.id) % PROJECT_SHADES,
+        accent: false,
+        running: isRunning && runningProject === p.id,
+      };
+    };
+
+    const defaultName = this.#setting('defaultProjectName');
+    const rows: ProjectRow[] = [
+      {
+        id: null,
+        name: typeof defaultName === 'string' && defaultName !== '' ? defaultName : DEFAULT_PROJECT_NAME,
+        header: false,
+        color: null,
+        shade: 0,
+        accent: colors,
+        running: isRunning && runningProject === null,
+      },
+    ];
+    for (const p of active) if (!groupOf(p.id)) rows.push(row(p));
+    for (const g of groups) {
+      const members = active.filter((p) => groupOf(p.id) === g);
+      if (members.length === 0) continue;
+      rows.push({ id: null, name: g.name, header: true, color: null, shade: 0, accent: false, running: false });
+      for (const p of members) rows.push(row(p));
+    }
+    return rows;
+  }
+
+  /**
+   * Projekt, auf das eine Arbeitszeit gebucht ist; `null` = Standardprojekt,
+   * auch für ein gelöschtes (wie `AppData.projectById` in der App) – ein
+   * archiviertes bleibt es selbst.
+   */
+  #bookedProject(id: unknown): string | null {
+    if (typeof id !== 'string' || id === '') return null;
+    return this.records.get(`p:${id}`)?.content != null ? id : null;
   }
 
   /**

@@ -11,6 +11,8 @@
 
 Alle Widgets zeigen nur an, was ein gemeinsamer kleiner **Dienst** liefert. Er verbindet sich wie ein weiteres Gerät mit dem [Sync-Server](https://github.com/lotterfriends/antatime-server) – Ende-zu-Ende-verschlüsselt, mit demselben Sync-Code wie die App. Start/Pause aus der Leiste erscheinen damit sofort in der App und auf dem Handy, und umgekehrt. Die App selbst muss nicht laufen.
 
+Wird in der App auf **Projekte** gebucht, zeigen die Widgets für KDE Plasma und GNOME zusätzlich die Projekte – siehe [Projekte](#projekte).
+
 ## Voraussetzungen
 
 - AnTaTime mit eingerichteter **Synchronisation** (*Einstellungen → Synchronisation*)
@@ -55,6 +57,19 @@ antatime-widget toggle
 
 Damit lässt sich die Zeiterfassung auch auf ein Tastenkürzel legen.
 
+## Projekte
+
+Ist in der App *Auf Projekte buchen* eingeschaltet und gibt es Projekte, listet das Widget sie unter Start/Pause auf (KDE Plasma und GNOME):
+
+- zuerst das Standardprojekt, dann die Projekte in der Reihenfolge der App; mit **Projektgruppen** erst die Projekte ohne Gruppe, dann je Gruppe eine Überschrift mit ihren Projekten (Gruppen ohne aktive Projekte entfallen),
+- **archivierte** Projekte fehlen – außer dem gerade laufenden, damit es sich pausieren lässt,
+- mit **Projektfarben** trägt jede Zeile den Farbpunkt aus der App (in Gruppen die Gruppenfarbe in der Schattierung des Projekts, das Standardprojekt das Türkis der App), passend zu hellem oder dunklem Farbschema,
+- das laufende Projekt ist mit „läuft“ und dem Pause-Symbol markiert, nicht nur über die Farbe.
+
+Jede Zeile hat einen Knopf (in GNOME ist die Zeile selbst der Menüeintrag): Läuft nichts, **startet** er die Zeiterfassung in diesem Projekt; läuft ein anderes, **wechselt** er ohne Pause dorthin; am laufenden Projekt **pausiert** er. Wie in der App wird ein Abschnitt, der erst seit weniger als einer Minute läuft, beim Wechsel umgebucht statt geteilt, und nach weniger als einer Minute Pause läuft der letzte Abschnitt weiter, wenn er im selben Projekt lief.
+
+Der allgemeine Start-Knopf (auch Mittelklick, `antatime-widget start`) wählt das Projekt weiterhin selbst, siehe [Lokale Schnittstelle](#lokale-schnittstelle). Projekte anlegen, ordnen, färben, gruppieren und archivieren bleibt Sache der App. Das macOS-Plugin und die Ausgaben für andere Leisten zeigen die Projekte nicht; über die Schnittstelle lassen sie sich dort trotzdem starten.
+
 ## Aktualisieren
 
 ```bash
@@ -94,7 +109,8 @@ src/         Dienst und Befehlszeile (gemeinsame Logik aller Widgets)
   crypto.ts    Schlüssel aus dem Sync-Code, AES-256-GCM
   protocol.ts  binäres Sync-Protokoll
   sync.ts      Verbindung zum Server, Abgleich, Neuverbinden
-  model.ts     Datensätze, Start/Pause, Arbeitszeit und Soll von heute
+  model.ts     Datensätze, Start/Pause, Projektliste, Arbeitszeit und Soll von heute
+  colors.ts    Palette der Projektfarben (wie in der App)
   daemon.ts    Anzeige-Texte und lokale HTTP-Schnittstelle
   update.ts    Aktualisierung aus dem Klon
 plasma/      KDE-Plasma-Miniprogramm (QML)
@@ -108,10 +124,13 @@ Nur auf `127.0.0.1`, Port `47821` (`ANTATIME_WIDGET_PORT` ändert ihn – die Wi
 
 | | |
 | --- | --- |
-| `GET /state` | Stand als JSON: `text` (Arbeitszeit heute), `status`, `current`, `today`, `hint`, `running`, `connected`, `configured`, `rev` |
+| `GET /state` | Stand als JSON: `text` (Arbeitszeit heute), `status`, `current`, `today`, `hint`, `running`, `connected`, `configured`, `rev`, `projects` |
 | `GET /state?rev=N` | antwortet erst, wenn sich die Anzeige gegenüber `rev` ändert (spätestens nach 25 s) – so reagieren die Widgets sofort, ohne ständig abzufragen |
 | `POST /start`, `/pause`, `/toggle` | Zeiterfassung steuern |
+| `POST /project?id=ID` | im Projekt `ID` starten bzw. ohne Pause dorthin wechseln; ohne `id` das Standardprojekt. Ändert nichts, wenn das Projekt schon läuft; ein gelöschtes oder archiviertes Projekt zählt als Standardprojekt |
 | `POST /reload` | Zugangsdaten neu einlesen |
+
+`projects` ist die Projektliste, fertig für die Anzeige (leer, wenn nicht auf Projekte gebucht wird oder es keine gibt): je Zeile `id` (`null` = Standardprojekt), `name`, `running`, `color` (`{"light": "#…", "dark": "#…"}` oder `null` ohne Projektfarben) und `header` – `true` für die Überschrift einer Gruppe, die keine Projektzeile ist.
 
 Anfragen von Webseiten im Browser werden abgewiesen. Andere Benutzerkonten desselben Rechners können die Schnittstelle erreichen.
 
@@ -126,4 +145,4 @@ npm test
 npm run typecheck
 ```
 
-Getestet unter KDE Plasma 6 (Linux). Die GNOME-Erweiterung und das macOS-Plugin sind bislang ungetestet.
+Getestet unter KDE Plasma 6 (Linux). Die GNOME-Erweiterung (auch ihre Projektliste) und das macOS-Plugin sind bislang ungetestet.

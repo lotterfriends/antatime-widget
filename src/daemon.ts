@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { loadConfig, loadState, port, stateFile, writePrivate, type SyncConfig } from './config.ts';
 import { SyncCrypto, decodeServerKey } from './crypto.ts';
-import { Vault } from './model.ts';
+import { ACCENT_COLOR, paletteColor, type ThemedColor } from './colors.ts';
+import { Vault, type ProjectRow } from './model.ts';
 import { render, type Format } from './render.ts';
 import { SyncClient } from './sync.ts';
 import { updateAvailable } from './update.ts';
@@ -31,6 +32,35 @@ export interface View {
   today: string;
   /** Hinweis, z. B. wenn offline. */
   hint: string | null;
+  /**
+   * Projekte zur Wahl (Standardprojekt, Projekte ohne Gruppe, dann je Gruppe
+   * eine Überschrift mit ihren Projekten). Leer, wenn in der App nicht auf
+   * Projekte gebucht wird oder es keine gibt.
+   */
+  projects: ProjectView[];
+}
+
+/** Eine Zeile der Projektliste, fertig für die Anzeige. */
+export interface ProjectView {
+  /** `null` = Standardprojekt bzw. (mit `header`) keine Projektzeile. */
+  id: string | null;
+  name: string;
+  /** Überschrift einer Projektgruppe statt eines Projekts. */
+  header: boolean;
+  /** Läuft die Zeiterfassung gerade in diesem Projekt? */
+  running: boolean;
+  /** Farbpunkt, falls in der App Projektfarben eingeschaltet sind. */
+  color: ThemedColor | null;
+}
+
+export function projectView(r: ProjectRow): ProjectView {
+  return {
+    id: r.id,
+    name: r.name,
+    header: r.header,
+    running: r.running,
+    color: r.accent ? ACCENT_COLOR : r.color === null ? null : paletteColor(r.color, r.shade),
+  };
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -127,6 +157,18 @@ export class Daemon {
     }
   }
 
+  /**
+   * Im Projekt `projectId` starten bzw. ohne Pause dorthin wechseln (`null` =
+   * Standardprojekt), siehe `Vault.startProject`.
+   */
+  startProject(projectId: string | null): void {
+    if (!this.#client || this.#client.deleted) return;
+    if (this.vault.startProject(projectId, this.#now())) {
+      this.#changed();
+      this.#client.push();
+    }
+  }
+
   view(): View {
     this.#refresh();
     return this.#view;
@@ -163,6 +205,7 @@ export class Daemon {
           : 'Synchronisation in der AnTaTime-App einrichten',
         today: 'oder „antatime-widget setup“ ausführen.',
         hint: this.#update ? UPDATE_HINT : null,
+        projects: [],
       };
     }
     const s = this.vault.today(now);
@@ -191,13 +234,16 @@ export class Daemon {
           : this.vault.pending().length > 0
           ? 'Offline – Änderungen werden später übertragen'
           : 'Offline – Stand evtl. nicht aktuell',
+      projects: this.vault.projectRows().map(projectView),
     };
   }
 
   #refresh(): void {
     const next = this.#compute();
     const prev = this.#view;
-    if ((Object.keys(next) as (keyof typeof next)[]).every((k) => next[k] === prev[k])) return;
+    const same = (k: keyof typeof next) =>
+      k === 'projects' ? JSON.stringify(next[k]) === JSON.stringify(prev[k]) : next[k] === prev[k];
+    if ((Object.keys(next) as (keyof typeof next)[]).every(same)) return;
     this.#view = { ...next, rev: prev.rev + 1 };
     for (const w of [...this.#waiters]) w();
   }
@@ -226,6 +272,8 @@ export class Daemon {
    *
    *   GET  /state[?rev=N][&format=json|text|swiftbar|waybar|genmon]
    *   POST /start | /pause | /toggle | /reload
+   *   POST /project[?id=ID]   im Projekt starten bzw. dorthin wechseln
+   *                           (ohne `id` = Standardprojekt)
    */
   listen(p = port()): Promise<void> {
     const allowedHosts = new Set([`127.0.0.1:${p}`, `localhost:${p}`]);
@@ -262,6 +310,9 @@ export class Daemon {
       view = rev === null ? this.view() : await this.changedSince(Number(rev));
     } else if (req.method === 'POST' && ['/start', '/pause', '/toggle'].includes(url.pathname)) {
       this.toggle(url.pathname === '/toggle' ? undefined : url.pathname === '/start');
+      view = this.view();
+    } else if (req.method === 'POST' && url.pathname === '/project') {
+      this.startProject(url.searchParams.get('id') || null);
       view = this.view();
     } else if (req.method === 'POST' && url.pathname === '/reload') {
       this.reload();

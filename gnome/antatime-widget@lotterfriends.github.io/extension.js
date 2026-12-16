@@ -15,7 +15,8 @@ const RETRY_SECONDS = 3;
 
 /**
  * AnTaTime in der oberen Leiste: Symbol und Arbeitszeit von heute, im Menü
- * der Stand und Start/Pause.
+ * der Stand, Start/Pause und – wenn in der App auf Projekte gebucht wird –
+ * die Projekte zum Starten und Wechseln.
  *
  * Die Logik steckt im Dienst `antatime-widget` (lokale HTTP-Schnittstelle);
  * hier wird nur angezeigt, was er liefert (siehe `View` in src/daemon.ts).
@@ -46,6 +47,18 @@ class Indicator extends PanelMenu.Button {
         this._action = new PopupMenu.PopupMenuItem('');
         this._action.connect('activate', () => this._send(this._view?.running ? 'pause' : 'start'));
         this.menu.addMenuItem(this._action);
+        // Projekte (siehe `projects` in der Antwort des Dienstes).
+        this._projectsKey = '';
+        this._projectsSeparator = new PopupMenu.PopupSeparatorMenuItem('Projekte');
+        this.menu.addMenuItem(this._projectsSeparator);
+        this._projects = new PopupMenu.PopupMenuSection();
+        this.menu.addMenuItem(this._projects);
+        // Die Farbpunkte richten sich nach hellem oder dunklem Menü; das
+        // steht erst fest, wenn es angezeigt wird.
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            if (open)
+                this._updateProjects();
+        });
 
         this._update();
         this._poll();
@@ -103,6 +116,58 @@ class Indicator extends PanelMenu.Button {
         });
     }
 
+    /** Ist das Menü dunkel (helle Schrift)? */
+    _darkMenu() {
+        try {
+            const c = this.menu.box.get_theme_node().get_foreground_color();
+            return 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue > 128;
+        } catch {
+            return true;
+        }
+    }
+
+    /**
+     * Eine Zeile je Projekt: Farbpunkt (falls Projektfarben an sind), Name
+     * und rechts das Symbol dessen, was ein Klick tut. Das laufende Projekt
+     * ist mit einem Punkt davor und „läuft“ markiert – nie nur über Farbe.
+     */
+    _updateProjects() {
+        const rows = this._view?.configured ? this._view.projects ?? [] : [];
+        const dark = this._darkMenu();
+        const key = JSON.stringify([rows, dark]);
+        this._projectsSeparator.visible = rows.length > 0;
+        if (key === this._projectsKey)
+            return;
+        this._projectsKey = key;
+        this._projects.removeAll();
+        for (const row of rows) {
+            if (row.header) {
+                this._projects.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(row.name));
+                continue;
+            }
+            const item = new PopupMenu.PopupMenuItem(row.running ? `${row.name} – läuft` : row.name);
+            item.setOrnament(row.running ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
+            item.label.x_expand = true;
+            if (row.color) {
+                const dot = new St.Widget({
+                    style: `background-color: ${dark ? row.color.dark : row.color.light}; ` +
+                        'border-radius: 5px; width: 10px; height: 10px; margin-right: 6px;',
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                item.insert_child_below(dot, item.label);
+            }
+            item.add_child(new St.Icon({
+                icon_name: row.running ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic',
+                style_class: 'popup-menu-icon',
+                accessible_name: row.running ? 'Pause' : this._view.running ? 'Hierhin wechseln' : 'Starten',
+            }));
+            item.connect('activate', () => this._send(row.running
+                ? 'pause'
+                : `project${row.id === null ? '' : `?id=${encodeURIComponent(row.id)}`}`));
+            this._projects.addMenuItem(item);
+        }
+    }
+
     _update() {
         const view = this._view;
         this._icon.icon_name = view?.running ? 'media-playback-start-symbolic' : 'media-playback-pause-symbolic';
@@ -115,6 +180,7 @@ class Indicator extends PanelMenu.Button {
         this._hint.visible = Boolean(view?.hint);
         this._action.label.text = view?.running ? 'Pause' : 'Start';
         this._action.visible = Boolean(view?.configured);
+        this._updateProjects();
     }
 
     destroy() {
