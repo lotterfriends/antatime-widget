@@ -277,7 +277,8 @@ export class Vault {
    *    außer das Weiterarbeiten im letzten Projekt ist ausgeschaltet,
    *  * sonst das Standardprojekt des Wochentags (`weekdayProjects`).
    *
-   * `null` = Standardprojekt, auch wenn es das Projekt nicht mehr gibt.
+   * `null` = Standardprojekt, auch wenn es das Projekt nicht mehr gibt oder
+   * es archiviert ist.
    *
    * Anders als die App weiß das Widget nicht, ob heute schon „Feierabend“
    * gewählt wurde (das merkt sich jedes Gerät für sich): Ein Start danach
@@ -303,9 +304,14 @@ export class Vault {
     return this.#existingProject((weekdays as Record<string, unknown>)[String(weekday)]);
   }
 
-  /** `id`, falls es das Projekt (noch) gibt. */
+  /**
+   * `id`, falls es das Projekt (noch) gibt und es nicht archiviert ist
+   * (`archivedProjects`) – wie `AppData.activeProjectById` in der App.
+   */
   #existingProject(id: unknown): string | null {
     if (typeof id !== 'string' || id === '') return null;
+    const archived = this.#setting('archivedProjects');
+    if (Array.isArray(archived) && archived.includes(id)) return null;
     return this.records.get(`p:${id}`)?.content != null ? id : null;
   }
 

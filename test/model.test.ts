@@ -201,6 +201,9 @@ test('Start nach einer Pause bucht auf das letzte Projekt von heute', () => {
   const deleted = setup({ projectBooking: true });
   deleted.applyRemote('p:p1', 2, null);
   assert.equal('projectId' in started(deleted), false);
+  // Archiviert: ebenso – es steht nirgends mehr zur Wahl.
+  assert.equal('projectId' in started(setup({ projectBooking: true, archivedProjects: ['p1'] })), false);
+  assert.equal(started(setup({ projectBooking: true, archivedProjects: ['p2'] })).projectId, 'p1');
 });
 
 test('Start ohne Pause davor bucht auf das Standardprojekt des Wochentags', () => {
@@ -237,6 +240,9 @@ test('Start ohne Pause davor bucht auf das Standardprojekt des Wochentags', () =
   v.toggle(at(8));
   assert.equal(project(v), undefined);
   v = setup({ weekdayProjects: { '3': 'p1' } });
+  v.toggle(at(8));
+  assert.equal(project(v), undefined);
+  v = setup({ ...wednesday, archivedProjects: ['p1'] });
   v.toggle(at(8));
   assert.equal(project(v), undefined);
 });
